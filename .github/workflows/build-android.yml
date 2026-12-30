@@ -1,0 +1,66 @@
+name: Build ClassiCube MCPE Controls APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: ghcr.io/saschpe/android-ndk:34-jdk17.0.8_7-ndk25.2.9519653-cmake3.22.1
+    steps:
+      - name: Check out this patch project
+        uses: actions/checkout@v4
+
+      - name: Install build utilities
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends make git wget unzip python3
+
+      - name: Get pinned ClassiCube source
+        env:
+          UPSTREAM_COMMIT: 74622c72624ab4b4418c0dfdb7c9a18b23cfb276
+        run: |
+          git clone https://github.com/ClassiCube/ClassiCube.git "$GITHUB_WORKSPACE/upstream"
+          git -C "$GITHUB_WORKSPACE/upstream" checkout "$UPSTREAM_COMMIT"
+          test "$(git -C "$GITHUB_WORKSPACE/upstream" rev-parse HEAD)" = "$UPSTREAM_COMMIT"
+
+      - name: Apply MCPE touch controls patch
+        run: |
+          python3 "$GITHUB_WORKSPACE/tools/patch_classicube.py" "$GITHUB_WORKSPACE/upstream"
+
+      - name: Prepare Android build tools
+        working-directory: upstream
+        run: |
+          mkdir -p build-tools
+          wget -q https://github.com/ClassiCube/rpi-compiling-stuff/raw/main/build-tools.zip -O build-tools.zip
+          unzip -q build-tools.zip -d build-tools
+          chmod +x build-tools/aapt build-tools/dx build-tools/zipalign
+
+      - name: Build and verify APK
+        working-directory: upstream
+        run: |
+          keytool -genkeypair -v \
+            -keystore debug.keystore -storepass android \
+            -alias androiddebugkey -keypass android \
+            -dname "CN=Android Debug,O=Android,C=US" \
+            -keyalg RSA -keysize 2048 -validity 10000
+          make PLAT=android EXTRA_CFLAGS="-fno-stack-protector"
+          test -s ClassiCube-signed.apk
+          build-tools/apksigner verify --verbose ClassiCube-signed.apk
+          build-tools/aapt dump badging ClassiCube-signed.apk | grep -F "package: name='net.classicube.mcpecontrols'"
+          sha256sum ClassiCube-signed.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClassiCube-MCPE-Controls-APK
+          path: upstream/ClassiCube-signed.apk
+          if-no-files-found: error
+          retention-days: 14
